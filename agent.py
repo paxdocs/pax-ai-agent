@@ -79,6 +79,30 @@ def _market_row(m: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _order(o: Any) -> Dict[str, Any]:
+    """One order in a single shape. Live keys return `id`/`price` and upper-case values; sandbox
+    keys return `order_id`/`limit_price`; a new order may come wrapped in `order`."""
+    o = o.get("order", o) if isinstance(o, dict) else {}
+    return {
+        "id": o.get("id") or o.get("order_id"),
+        "market_id": o.get("market_id"),
+        "side": str(o.get("side") or "").lower(),
+        "price": o.get("price") if o.get("price") is not None else o.get("limit_price"),
+        "size": o.get("size"),
+        "filled_size": o.get("filled_size"),
+        "status": str(o.get("status") or "").lower(),
+    }
+
+
+def _position(p: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "market_id": p.get("market_id"),
+        "side": str(p.get("side") or "").lower(),
+        "shares": p.get("lots") if p.get("lots") is not None else p.get("shares"),
+        "avg_price": p.get("avg_price"),
+    }
+
+
 def _json(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
@@ -198,7 +222,7 @@ def build_tools(pax: PaxClient, guard: Guard, account: Optional[str]) -> List[An
     def get_positions() -> str:
         """The trading account's current positions."""
         res = _data(_pax_call(pax.get_positions, on_behalf_of=account))
-        return _json((res.get("positions") or [])[:50])
+        return _json([_position(p) for p in (res.get("positions") or [])[:50]])
 
     @beta_tool
     def get_open_orders() -> str:
@@ -207,8 +231,8 @@ def build_tools(pax: PaxClient, guard: Guard, account: Optional[str]) -> List[An
         if account:
             params["on_behalf_of"] = account
         res = _data(_pax_call(pax.get_orders, **params))
-        keep = ("id", "market_id", "side", "price", "size", "filled_size", "status", "created_at_ms")
-        return _json([{k: o.get(k) for k in keep} for o in res.get("orders") or []])
+        rows = [_order(o) for o in res.get("orders") or []]
+        return _json([o for o in rows if o["status"] in ("open", "partially_filled")])
 
     @beta_tool
     def place_order(market_id: str, side: str, amount_usdt: float, limit_price: float, reason: str) -> str:
@@ -250,11 +274,9 @@ def build_tools(pax: PaxClient, guard: Guard, account: Optional[str]) -> List[An
                                     "idempotency_key": key, "reason": note})
             raise ToolError("The order's outcome is unknown (network or server error). Check get_open_orders "
                             "and get_positions before placing anything else.") from None
-        order = res.get("order", res) if isinstance(res, dict) else {}
-        guard.record(approved, {"status": order.get("status") or "placed", "order_id": order.get("id"),
-                                "reason": note})
-        keep = ("id", "market_id", "side", "price", "size", "filled_size", "status")
-        return _json({k: order.get(k) for k in keep if k in order})
+        order = _order(res)
+        guard.record(approved, {"status": order["status"] or "placed", "order_id": order["id"], "reason": note})
+        return _json(order)
 
     return [list_markets, top_markets, list_categories, get_market, get_price_history, get_orderbook,
             quote, get_balance, get_positions, get_open_orders, place_order]
